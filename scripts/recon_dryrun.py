@@ -1,7 +1,7 @@
 """Dry run of the House reconciliation (KAN-55): House trades.json plus FMP only.
 
 Writes only recon_report.json (and the FMP cache). No Supabase, BigQuery or trades.json writes.
-Never contacts the Senate site. Prints the House match rate against the 95% target.
+Never contacts the Senate site. Prints the House match rate against the target (99% unless RECON_TARGET is set).
 Usage: python3 scripts/recon_dryrun.py --trades trades.json [--fmp-cache .fmp_cache] [--out recon_report.json] [--fmp-saved house_fmp_last.json]
 """
 import argparse, os, sys
@@ -25,6 +25,6 @@ if __name__ == '__main__':
     if h['match_rate'] is None:
         print(f"House match rate: none ({h['status']})")
         sys.exit(1 if h['status'] == 'error' else 0)
-    print(f"House match rate {h['match_rate']:.1%} vs target 95%: {'met' if h['match_rate'] >= 0.95 else 'below'}"
+    print(f"House match rate {h['match_rate']:.1%} vs target {h.get('target', 0.99):.0%}: {'met' if h['match_rate'] >= h.get('target', 0.99) else 'below'}"
           f" (filings posted {h['period'][0]} to {h['period'][1]}, {h['matched']} matched of "
           f"{h['matched'] + h['only_official'] + h['only_fmp']}); FMP filing coverage {h.get('filing_coverage_fmp')}")

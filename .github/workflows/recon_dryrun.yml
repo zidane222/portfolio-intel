@@ -74,14 +74,15 @@ jobs:
               print(f"House match rate: none (status {h.get('status')}, {h.get('error') or 'no error'})")
           else:
               union = h['matched'] + h['only_official'] + h['only_fmp']
-              verdict = 'met' if rate >= 0.95 else 'below'
+              tgt = h.get('target') or 0.99
+              verdict = 'met' if rate >= tgt else 'below'
               p = h.get('period') or ['?', '?']
-              print(f"House match rate: **{rate:.1%}** vs target 95%: {verdict}. "
+              print(f"House match rate: **{rate:.1%}** vs target {tgt:.0%}: {verdict}. "
                     f"{h['matched']} matched of {union} (only official {h['only_official']}, only FMP {h['only_fmp']}), "
                     f"filings posted {p[0]} to {p[1]}.")
           fc = h.get('filing_completeness')
           print(f"\nHouse filing completeness: {fc if fc is None else f'{fc:.1%}'}")
-          print(f"\nSenate fmp_fill rows (FMP only, not in the 95%): {s.get('only_fmp')} (status {s.get('status')})")
+          print(f"\nSenate fmp_fill rows (FMP only, not in the House target): {s.get('only_fmp')} (status {s.get('status')})")
           causes = {}
           for m in rep.get('mismatches', []):
               causes[m.get('cause')] = causes.get(m.get('cause'), 0) + 1

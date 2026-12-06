@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import senate_fmp  # noqa: E402  (the only FMP client)
 
-TARGET = 0.95
+TARGET = float(os.environ.get('RECON_TARGET') or 0.99)  # owner target 2026-12-06: 99%
 LAG_DAYS = 2
 NEAR_DAYS = 7
 OWNERS = ('SP', 'JT', 'DC')

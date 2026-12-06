@@ -43,9 +43,9 @@ Partial sale equals sale in the key. Reason: both are disposals of the same asse
 
 ## 3. Targets and what is reported
 
-| Metric | Target | Counted in 95% |
+| Metric | Target | Counted in House target |
 |---|---|---|
-| House trade match rate (section 1) | 95% | Yes |
+| House trade match rate (section 1) | 99% (owner, 2026-12-06; was 95%) | Yes |
 | House filing completeness = parsed filings / official filings, per filing month | reported, no target in PR 1 | No |
 | Senate `fmp_fill` rows (FMP sourced, official site not read) | reported as a count | No |
 | Late filings (trade to filing over 45 days) | reported | No |
@@ -91,6 +91,11 @@ Build items go to architect as a proposal: shared scope date, asset-name key, co
 ## Scope update 2026-12-06 (after dry run 47649446541)
 
 - The FMP free plan serves only its newest page. An official trade counts toward the match rate only when FMP holds a House filing for the same member posted 0 to 14 days after the official signature date, inside the window. The signature date is never used as a stand-in posting date for scope. The FMP set is the saved copy house_fmp_last.json plus the live page.
-- FMP filing coverage (covered official filings / official filings in the window) is reported as its own figure, filing_coverage_fmp. It is not part of the 95% target.
+- FMP filing coverage (covered official filings / official filings in the window) is reported as its own figure, filing_coverage_fmp. It is not part of the House target.
 - The daily job saves each FMP House page, so coverage grows each day after merge. History before 2026-12-06 cannot be recovered on the free plan.
 - First dry run under the old scope: 8.5% (19 of 223). That number reflects missing FMP pages, not House data quality.
+
+## Target change 2026-12-06
+
+- The owner raised the House trade match rate target from 95% to 99%. It is set in scripts/recon.py (TARGET, override with env RECON_TARGET).
+- What 99% needs: a full FMP side for each scored filing. The free plan's single page cannot give that today. The daily saved copy (house_fmp_last.json) plus a per-filing row-count scope are the path. Re-measure after about 14 days of saved pages.
