@@ -166,5 +166,19 @@ class ReconV2(unittest.TestCase):
         self.assertEqual(sum(1 for t in rows if t['ticker'] == 'NVDA'), 1)
 
 
+    def test_flag_unset_false_and_default_identical(self):
+        import json
+        base = self.run_scrape(False)
+        for v in (None, 'false', '', 'FALSE'):
+            env = {k: x for k, x in os.environ.items() if k != 'RECON_V2'}
+            if v is not None:
+                env['RECON_V2'] = v
+            with mock.patch.dict(os.environ, env, clear=True):
+                got = self.run_scrape(None)
+            self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(base, sort_keys=True), v)
+        with mock.patch.dict(os.environ, {'RECON_V2': 'true'}):
+            self.assertNotEqual(json.dumps(self.run_scrape(None), sort_keys=True), json.dumps(base, sort_keys=True))
+
+
 if __name__ == '__main__':
     unittest.main()

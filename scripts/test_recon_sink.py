@@ -53,5 +53,77 @@ class Gating(unittest.TestCase):
         self.assertNotIn('supabase.co', out.getvalue())
 
 
+# ── KAN-55 qa: flag off means old behavior ─────────────────────────────────
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class FlagOff(unittest.TestCase):
+    def test_sink_cli_noop_when_unset_or_false(self):
+        for v in (None, '', 'false', 'False', '0', 'yes'):
+            env = {k: x for k, x in os.environ.items() if k != 'RECON_V2'}
+            if v is not None:
+                env['RECON_V2'] = v
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(s, '_supabase') as sb, \
+                    mock.patch.object(s, '_bq_append') as bq, mock.patch('urllib.request.urlopen') as post:
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(s.main(['--in', '/nonexistent.json']), 0)
+                self.assertIn('recon_v2 is off', out.getvalue(), v)
+                sb.assert_not_called(); bq.assert_not_called(); post.assert_not_called()
+
+    def test_history_load_defaults_unchanged(self):
+        import importlib
+        env = {k: x for k, x in os.environ.items() if k != 'KEEP_YEARS'}
+        with mock.patch.dict(os.environ, env, clear=True):
+            import history_load as hl
+            hl = importlib.reload(hl)
+            self.assertEqual(hl.KEEP_YEARS, 5)
+            for bad in ('', '0', '-3', 'x', None):
+                self.assertEqual(hl._keep_years(bad), 5)
+            self.assertEqual(hl._keep_years('7'), 7)
+
+    def test_history_load_old_args_path_unchanged(self):
+        import history_load as hl
+        calls = []
+        stubs = {n: mock.Mock(side_effect=lambda *a, n=n: calls.append(n)) for n in
+                 ('to_supabase', 'to_bigquery', 'to_bigquery_news', 'to_bigquery_flags')}
+        with mock.patch.dict(os.environ, {'RECON_V2': ''}), mock.patch.object(hl, 'load_trades', return_value=[]), \
+                mock.patch.object(hl, 'load_prices', return_value=[]), mock.patch.object(hl, 'recon_corrections') as rc, \
+                mock.patch.object(sys, 'argv', ['history_load.py', '--trades', 'trades.json', '--prices', 'recent']), \
+                mock.patch.multiple(hl, **stubs), redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as e:
+                hl.main()
+        self.assertEqual(e.exception.code, 0)
+        self.assertEqual(calls, ['to_supabase', 'to_bigquery', 'to_bigquery_news', 'to_bigquery_flags'])
+        rc.assert_not_called()
+        self.assertEqual(hl.KEEP_YEARS, 5)
+
+    def test_history_corrections_noop_when_off(self):
+        import history_load as hl
+        with mock.patch.dict(os.environ, {'RECON_V2': 'false'}), mock.patch.object(hl, 'load_corrections') as lc, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(hl.recon_corrections('/nonexistent.json'), 0)
+        lc.assert_not_called()
+
+    def test_fetch_trades_recon_steps_gated(self):
+        import yaml
+        wf = yaml.safe_load(open(os.path.join(ROOT, '.github/workflows/fetch_trades.yml')))
+        steps = wf['jobs']['fetch']['steps']
+        recon = [x for x in steps if 'recon.py' in x.get('run', '')]
+        self.assertEqual(len(recon), 1)
+        self.assertEqual(recon[0]['if'], "steps.flags.outputs.recon_v2 == 'true'")
+        self.assertTrue(recon[0].get('continue-on-error'))
+        hist = next(x for x in steps if 'history_load.py --trades' in x.get('run', ''))
+        body = hist['run']
+        gate = body.index('if [ "$RECON_V2" = true ]; then')
+        for cmd in ('recon_sink.py', '--recon-corrections'):
+            self.assertGreater(body.index(cmd), gate, cmd)
+        self.assertLess(body.index('history_load.py --trades trades.json --prices recent'), gate)
+        self.assertNotIn('--keep-years', body)
+        for x in steps:
+            if 'RECON_V2' in (x.get('env') or {}):
+                self.assertEqual(x['env']['RECON_V2'], '${{ steps.flags.outputs.recon_v2 }}')
+
+
 if __name__ == '__main__':
     unittest.main()

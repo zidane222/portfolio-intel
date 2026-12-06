@@ -26,6 +26,15 @@ NICK = {'bill': 'william', 'bob': 'robert', 'dick': 'richard', 'jim': 'james', '
         'ted': 'edward', 'mike': 'michael', 'pete': 'peter'}
 
 
+def _safe_err(e):
+    """Error text for the report: class name plus message with the FMP key removed."""
+    msg = str(e)[:200]
+    key = os.environ.get('FMP_API_KEY') or ''
+    if key:
+        msg = msg.replace(key, '[redacted]')
+    return f'{type(e).__name__}: {msg}'
+
+
 def _fold(s):
     s = unicodedata.normalize('NFKD', str(s or '')).encode('ascii', 'ignore').decode().lower()
     return re.sub(r'\s+', ' ', s).strip()
@@ -317,12 +326,12 @@ def run(house_path, cache_dir, run_date=None):
     except Exception as e:  # report the error, never its secrets: messages here never hold the key
         results.append({**base, 'chamber': 'house', 'source_label': 'official', 'match_rate': None, 'matched': 0,
                         'only_official': 0, 'only_fmp': 0, 'filing_completeness': None, 'target': TARGET,
-                        'status': 'error', 'error': f'{type(e).__name__}: {str(e)[:200]}'})
+                        'status': 'error', 'error': _safe_err(e)})
     try:
         srows, _ = fmp_rows('senate-latest', cache_dir, run_date)
         results.append({**base, **senate_result(srows)})
     except Exception as e:
-        results.append({**base, **senate_result([]), 'status': 'error', 'error': f'{type(e).__name__}: {str(e)[:200]}'})
+        results.append({**base, **senate_result([]), 'status': 'error', 'error': _safe_err(e)})
     return {'runs': results, 'mismatches': mism}
 
 
