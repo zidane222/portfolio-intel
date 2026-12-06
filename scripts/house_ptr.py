@@ -6,6 +6,15 @@ Usage: python3 scripts/house_ptr.py --year 2026 --out trades.json [--limit 5000]
 import requests, json, datetime, re, io, time
 from bs4 import BeautifulSoup
 import pdfplumber
+import os
+
+# recon_v2 (KAN-55): keep the owner (SP/JT/DC) and the filing doc id on each row, and join table rows
+# split across lines or pages. Off by default, so output for existing callers is unchanged.
+OWNERS = ('SP', 'JT', 'DC')
+
+
+def recon_v2_on():
+    return os.environ.get('RECON_V2', '').strip().lower() == 'true'
 
 BASE = 'https://disclosures-clerk.house.gov'
 headers = {
@@ -99,7 +108,9 @@ def ocr_rows(text):
     return rows
 
 
-def scrape(year, log=print):
+def scrape(year, log=print, recon_v2=None):
+    if recon_v2 is None:
+        recon_v2 = recon_v2_on()
     session = requests.Session()
     all_trades = []
 
@@ -234,6 +245,18 @@ def scrape(year, log=print):
                 time.sleep(3)
         return None, f'download failed ({last})'
 
+    def _complete(t, extra):
+        """recon_v2: fill a trade's missing ticker or amount from a continuation row."""
+        if not t['ticker']:
+            tk = extract_ticker(extra)
+            if tk:
+                t['ticker'], t['private'] = tk, False
+                t['kind'] = fund_kind(extra)
+        if not t['amount']:
+            ex = make_trade('', 'x', 'P', '01/01/2000', extra, '')
+            if ex and ex['amount']:
+                t['amount'] = ex['amount']
+
     def parse_pdf(name, url):
         """Returns (trades, reason). reason says why a filing gave no trades, so gaps show up in the log."""
         trades = []
@@ -251,6 +274,8 @@ def scrape(year, log=print):
                         t = make_trade(name, asset, tx, d, rest, '')
                         if t:
                             t['ocr'] = True
+                            if recon_v2:
+                                t['doc_id'] = re.sub(r'\.pdf$', '', url.rsplit('/', 1)[-1])
                             trades.append(t)
                     if trades:
                         return trades, ''
@@ -259,6 +284,10 @@ def scrape(year, log=print):
                 # Filing date = when the member signed the report, not the notification column
                 sm = re.search(r'Digitally Signed:[^\n]*?(\d{2}/\d{2}/\d{4})', text)
                 filed_date = parse_date(sm.group(1)) if sm else ''
+                doc_id = re.sub(r'\.pdf$', '', url.rsplit('/', 1)[-1])
+                pending = ''  # recon_v2: asset text of a row cut off before its type and date
+                pending_owner = ''
+                last = None
                 for page in pdf.pages:
                     for tbl in page.extract_tables():
                         for row in tbl:
@@ -268,15 +297,39 @@ def scrape(year, log=print):
                             t = None
                             if len(cells) >= 7 and re.search(r'\d{2}/\d{2}/\d{4}', cells[4]) and cells[3].strip()[:1] in ('P', 'S', 'E'):
                                 dm = re.search(r'(\d{2}/\d{2}/\d{4})', cells[4])
-                                t = make_trade(name, cells[2], cells[3], dm.group(1), cells[6], filed_date)
+                                asset = cells[2]
+                                if recon_v2 and pending:
+                                    asset = (pending + ' ' + asset).strip()
+                                    pending = ''
+                                t = make_trade(name, asset, cells[3], dm.group(1), cells[6], filed_date)
+                                if t and recon_v2:
+                                    t['_row'] = 'table'
+                                    t['owner'] = next((c.strip() for c in cells[:2] if c.strip() in OWNERS), '') or pending_owner
+                                pending_owner = ''
+                            elif recon_v2 and len(cells) >= 7 and cells[2].strip() and not cells[3].strip() and not cells[4].strip() \
+                                    and not re.search(r'Asset|Owner|Transaction', cells[2]):
+                                # A wrapped or page-split row: text with no type or date. If the last trade
+                                # still lacks a ticker or amount, it is that row's tail; otherwise it is the head of the next row.
+                                if last is not None and (not last['ticker'] or not last['amount']):
+                                    _complete(last, cells[2] + ' ' + cells[6])
+                                else:
+                                    pending = (pending + ' ' + cells[2]).strip()
+                                    pending_owner = next((c.strip() for c in cells[:2] if c.strip() in OWNERS), '') or pending_owner
+                                continue
                             elif cells[0].strip() and not any(c.strip() for c in cells[1:]):
                                 m = COLLAPSED.match(re.sub(r'\s+', ' ', cells[0]).strip())
                                 if m:
                                     asset, tx, d, rest = m.groups()
                                     # The ticker can land after the amount when the cell wraps
                                     t = make_trade(name, asset + ' ' + rest, tx, d, rest, filed_date, desc_text=asset)
+                                    if t and recon_v2:
+                                        own = re.match(r'\s*(SP|JT|DC)\s', cells[0])
+                                        t['owner'] = own.group(1) if own else ''
                             if t:
+                                if recon_v2:
+                                    t['doc_id'] = doc_id
                                 trades.append(t)
+                                last = t
         except Exception as e:
             log(f"Error {safe(name)}: {type(e).__name__}")
             return trades, f'parse error ({type(e).__name__}) after {len(trades)} rows'
@@ -300,6 +353,19 @@ def scrape(year, log=print):
     def score(t):
         return (bool(t['ticker']), bool(t['amount']), bool(t['filed']))
     best = {}
+    if recon_v2:
+        # Two lots of the same stock on the same day are two table rows; keep both. A collapsed copy
+        # of a table row is still a duplicate and goes through the usual pass below.
+        table_keys = {(t['representative'], t['date'], t['type'], t['ticker'] or norm(t['description']))
+                      for t in all_trades if t.get('_row') == 'table'}
+        lots = [t for t in all_trades if t.get('_row') == 'table']
+        rest = [t for t in all_trades if t.get('_row') != 'table'
+                and (t['representative'], t['date'], t['type'], t['ticker'] or norm(t['description'])) not in table_keys]
+        for i, t in enumerate(lots):
+            best[('lot', i)] = t
+        for t in lots:
+            t.pop('_row', None)
+        all_trades = rest
     for t in all_trades:
         key = (t['representative'], t['date'], t['type'], t['ticker'] or norm(t['description']))
         if key not in best or score(t) > score(best[key]):

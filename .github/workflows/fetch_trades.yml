@@ -8,6 +8,7 @@ on:
 permissions:
   id-token: write
   contents: write
+  issues: write   # recon_v2 alerts (scripts/recon_sink.py); unused while the flag is off
 
 jobs:
   fetch:
@@ -56,6 +57,8 @@ jobs:
       - name: Scrape House PTR filings
         timeout-minutes: 15
         if: steps.flags.outputs.house_scrape == 'true'
+        env:
+          RECON_V2: ${{ steps.flags.outputs.recon_v2 }}
         run: python3 scripts/house_ptr.py --year "$(date +%Y)" --out trades.json
 
       - name: Senate trades (official Senate site, tried first)
@@ -143,6 +146,24 @@ jobs:
           d['fmp_house_check'] = json.loads(open('house_check.json').read().splitlines()[0])
           json.dump(d, open('trades.json', 'w'))
           PYEOF
+
+      - name: Reconciliation v2 (House official vs FMP; record, queue, alert)
+        timeout-minutes: 8
+        if: steps.flags.outputs.recon_v2 == 'true'
+        continue-on-error: true
+        env:
+          RECON_V2: ${{ steps.flags.outputs.recon_v2 }}
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SP }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SR }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # KAN-55. House plus FMP only; no Senate site request. Fails soft: never blocks the commit.
+          # Supabase and alerts here; BigQuery and corrections run in the history step after Google sign-in.
+          [ -f scripts/recon.py ] || { echo "::notice::scripts/recon.py not present; reconciliation v2 skipped"; exit 0; }
+          timeout 420 python3 scripts/recon.py --trades trades.json --out recon_out.json || { echo "::warning::recon.py failed"; }
+          [ -f recon_out.json ] || exit 0
+          python3 scripts/recon_sink.py --in recon_out.json --stores supabase
 
       - name: Add sectors and committee overlaps
         timeout-minutes: 8
@@ -341,6 +362,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.SP }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SR }}
           BQ_PROJECT: ${{ secrets.BQP || 'portfolio-intel-512216' }}
+          RECON_V2: ${{ steps.flags.outputs.recon_v2 }}
         run: |
           pip install --quiet google-cloud-bigquery
           python3 scripts/history_load.py --trades trades.json --prices recent
+          # KAN-55 (recon_v2 only): BigQuery appends and corrections, now that Google sign-in has run
+          if [ "$RECON_V2" = true ]; then
+            [ -f recon_out.json ] && python3 scripts/recon_sink.py --in recon_out.json --stores bigquery --no-alert
+            [ -f recon_corrections.json ] && python3 scripts/history_load.py --recon-corrections recon_corrections.json || true
+          fi
