@@ -220,21 +220,24 @@ class CoveredDays(unittest.TestCase):
     RUN = '2026-12-06'
     AMT = '$1,001 - $15,000'
 
-    def test_only_days_fmp_covered_count(self):
+    def test_only_filings_fmp_holds_count(self):
         f = [fmp('A', 'Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01'),
              fmp('C', 'Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03')]
-        o = [ours('A, Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01'),
+        o = [ours('A, Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-11-24'),   # signed 7 days before FMP posting: in
              ours('C, Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03'),
-             ours('C, Di', 'Q', '2026-11-22', 'S', self.AMT, '2026-12-03'),   # covered day, FMP lacks it
-             ours('G, Hu', 'Z', '2026-11-25', 'P', self.AMT, '2026-12-02'),   # day FMP has no filing: out
-             ours('G, Hu', 'W', '2026-11-25', 'S', self.AMT, '2026-12-02')]
+             ours('C, Di', 'Q', '2026-11-22', 'S', self.AMT, '2026-12-03'),   # same filing, FMP lacks the row
+             ours('G, Hu', 'Z', '2026-11-25', 'P', self.AMT, '2026-12-03'),   # covered day, but no FMP filing for G: out
+             ours('C, Di', 'W', '2026-10-25', 'S', self.AMT, '2026-11-10'),   # FMP filing more than 14 days later: out
+             ours('J, Ko', 'V', '2026-11-01', 'S', self.AMT, '2026-11-02')]   # signed before lo-14: not in denominator
         res, mm = r.reconcile_house({'trades': o}, f, self.RUN)
         self.assertEqual(res['period'], ['2026-12-01', '2026-12-04'])
         self.assertEqual((res['matched'], res['only_official'], res['only_fmp']), (2, 1, 0))
         self.assertEqual((res['official_filings_in_period'], res['official_filings_covered']), (3, 2))
         self.assertEqual(res['filing_coverage_fmp'], 0.6667)
-        self.assertEqual(res['fmp_filing_days'], 2)
-        self.assertFalse(any('g_h' in str(m['key']) for m in mm))
+        self.assertFalse(any(m['key'][0] in ('g_h', 'j_k') for m in mm))
+        o.append(ours('A, Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-02', posted='2026-12-02'))  # own posted date ignored
+        res, _ = r.reconcile_house({'trades': o[-1:]}, f[1:], self.RUN)
+        self.assertEqual((res['in_scope_official'], res['official_filings_covered']), (0, 0))
 
     def test_coverage_none_without_official_filings(self):
         res, _ = r.reconcile_house({'trades': []}, [fmp('A', 'Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01')], self.RUN)

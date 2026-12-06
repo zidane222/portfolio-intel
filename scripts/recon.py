@@ -213,6 +213,26 @@ def posted_dates(ours, fmp):
     return out
 
 
+def fmp_posted(ours, fmp, lo, hi):
+    """Per (member, signature date): the earliest FMP disclosureDate for the same member, 0 to 14 days
+    after signing, inside [lo, hi]. Missing means FMP holds no matching House filing (no fallback)."""
+    by_member = collections.defaultdict(list)
+    for r in fmp:
+        m = norm_member(last=r.get('lastName'), first=r.get('firstName'))
+        dd = (r.get('disclosureDate') or '')[:10]
+        if m and dd and lo <= dd <= hi:
+            by_member[m].append(dd)
+    out = {}
+    for t in ours:
+        m, f = norm_member(t.get('representative')), (t.get('filed') or '')[:10]
+        if (m, f) in out or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', f):
+            continue
+        cand = sorted(x for x in by_member.get(m, []) if f <= x <= _plus(f, 14))
+        if cand:
+            out[(m, f)] = cand[0]
+    return out
+
+
 def _raw(t, side):
     if side == 'official':
         return {'member': t.get('representative'), 'ticker': t.get('ticker'), 'asset': t.get('description'),
@@ -234,26 +254,24 @@ def reconcile_house(d, fmp, run_date):
     hi = _plus(run_date, -LAG_DAYS)
     if not lo:
         raise RuntimeError('FMP returned no House rows')
-    posted = posted_dates(ours, fmp)
 
     def in_scope(p):
         return bool(p) and lo <= p <= hi
 
-    # Filing days FMP covered: days in [lo, hi] on which the FMP set holds at least one House filing.
-    # The free plan page does not hold every filing in the window, so official filings are counted
-    # only on days FMP covered.
-    covered = {(r.get('disclosureDate') or '')[:10] for r in fmp if in_scope((r.get('disclosureDate') or '')[:10])}
+    # Filing scope: an official filing counts only if FMP holds a House filing for the same member posted
+    # 0 to 14 days after our signature date, inside [lo, hi]. The signature-date fallback never counts.
+    fposted = fmp_posted(ours, fmp, lo, hi)
+    sign_lo = _plus(lo, -14)
     filings_all, filings_cov = set(), set()
     left, right, issues = [], [], []
     for t in ours:
-        m = norm_member(t.get('representative'))
-        p = posted.get((m, (t.get('filed') or '')[:10]), '')
-        if not in_scope(p):
+        m, f = norm_member(t.get('representative')), (t.get('filed') or '')[:10]
+        if f and sign_lo <= f <= hi:
+            filings_all.add((m, f))
+        p = fposted.get((m, f))
+        if not p:
             continue
-        filings_all.add((m, p))
-        if p not in covered:
-            continue
-        filings_cov.add((m, p))
+        filings_cov.add((m, f))
         k, bad = trade_key(m, t.get('ticker'), t.get('description'), t.get('date'), t.get('type'), t.get('amount'),
                            t.get('filed'), ocr=bool(t.get('ocr')))
         left.append((k, bad, t))
@@ -317,7 +335,7 @@ def reconcile_house(d, fmp, run_date):
         'error': None, 'period': [lo, hi], 'in_scope_official': len(left), 'in_scope_fmp': len(right),
         'filing_coverage_fmp': round(len(filings_cov) / len(filings_all), 4) if filings_all else None,
         'official_filings_in_period': len(filings_all), 'official_filings_covered': len(filings_cov),
-        'fmp_filing_days': len(covered),
+        'fmp_filing_days': len({(r.get('disclosureDate') or '')[:10] for r in fmp if in_scope((r.get('disclosureDate') or '')[:10])}),
     }, mism + log
 
 

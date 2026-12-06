@@ -90,7 +90,7 @@ Build items go to architect as a proposal: shared scope date, asset-name key, co
 
 ## Scope update 2026-12-06 (after dry run 47649446541)
 
-- The FMP free plan serves only its newest page. An official trade counts toward the match rate only when its filing posting day is a day on which the FMP set holds at least one House filing (inside the window). The FMP set is the saved copy house_fmp_last.json plus the live page.
+- The FMP free plan serves only its newest page. An official trade counts toward the match rate only when FMP holds a House filing for the same member posted 0 to 14 days after the official signature date, inside the window. The signature date is never used as a stand-in posting date for scope. The FMP set is the saved copy house_fmp_last.json plus the live page.
 - FMP filing coverage (covered official filings / official filings in the window) is reported as its own figure, filing_coverage_fmp. It is not part of the 95% target.
 - The daily job saves each FMP House page, so coverage grows each day after merge. History before 2026-12-06 cannot be recovered on the free plan.
 - First dry run under the old scope: 8.5% (19 of 223). That number reflects missing FMP pages, not House data quality.
