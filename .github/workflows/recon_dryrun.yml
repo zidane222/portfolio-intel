@@ -96,5 +96,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: recon_out
-          path: recon_out/
+          path: |
+            recon_out/
+            !recon_out/fmp_cache/**
           retention-days: 14

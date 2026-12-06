@@ -65,11 +65,18 @@ def _num(v, cast):
 
 
 # ── pure helpers ────────────────────────────────────────
+FAILED_STATUSES = ('failed', 'error')  # recon.py reports a failed House run as 'error'
+
+
+def _failed(r):
+    return str((r or {}).get('status') or '').strip().lower() in FAILED_STATUSES
+
+
 def should_alert(r):
     """House only: failed, or match_rate under target. Senate never alerts on the target."""
     if not isinstance(r, dict) or str(r.get('chamber', '')).lower() != 'house':
         return False
-    if r.get('status') == 'failed':
+    if _failed(r):
         return True
     rate, target = _num(r.get('match_rate'), float), _num(r.get('target'), float)
     return rate is not None and target is not None and rate < target
@@ -78,7 +85,7 @@ def should_alert(r):
 def alert_text(r):
     from soc_monitor import scrub
     pct = lambda v: 'n/a' if _num(v, float) is None else f'{100 * float(v):.1f}%'
-    if r.get('status') == 'failed':
+    if _failed(r):
         head = 'House reconciliation run failed'
     else:
         head = f"House trade match rate {pct(r.get('match_rate'))} is under the {pct(r.get('target'))} target"
@@ -101,7 +108,7 @@ def run_row(r):
         row[k] = _num(row[k], int)
     row['run_id'] = str(row['run_id'] or '')
     row['chamber'] = str(row['chamber'] or '').lower()
-    row['status'] = 'failed' if row['status'] == 'failed' else 'ok'
+    row['status'] = 'failed' if _failed(r) else 'ok'
     row['error'] = (str(row['error'])[:300] if row['error'] else None)
     return row
 

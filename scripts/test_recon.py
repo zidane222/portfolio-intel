@@ -215,6 +215,82 @@ class Matching(unittest.TestCase):
             self.rec([], [])
 
 
+# ── KAN-55: scope = filing days FMP covered; saved FMP House rows merged with the live page ──
+class CoveredDays(unittest.TestCase):
+    RUN = '2026-12-06'
+    AMT = '$1,001 - $15,000'
+
+    def test_only_days_fmp_covered_count(self):
+        f = [fmp('A', 'Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01'),
+             fmp('C', 'Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03')]
+        o = [ours('A, Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01'),
+             ours('C, Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03'),
+             ours('C, Di', 'Q', '2026-11-22', 'S', self.AMT, '2026-12-03'),   # covered day, FMP lacks it
+             ours('G, Hu', 'Z', '2026-11-25', 'P', self.AMT, '2026-12-02'),   # day FMP has no filing: out
+             ours('G, Hu', 'W', '2026-11-25', 'S', self.AMT, '2026-12-02')]
+        res, mm = r.reconcile_house({'trades': o}, f, self.RUN)
+        self.assertEqual(res['period'], ['2026-12-01', '2026-12-04'])
+        self.assertEqual((res['matched'], res['only_official'], res['only_fmp']), (2, 1, 0))
+        self.assertEqual((res['official_filings_in_period'], res['official_filings_covered']), (3, 2))
+        self.assertEqual(res['filing_coverage_fmp'], 0.6667)
+        self.assertEqual(res['fmp_filing_days'], 2)
+        self.assertFalse(any('g_h' in str(m['key']) for m in mm))
+
+    def test_coverage_none_without_official_filings(self):
+        res, _ = r.reconcile_house({'trades': []}, [fmp('A', 'Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01')], self.RUN)
+        self.assertIsNone(res['filing_coverage_fmp'])
+
+    def test_saved_rows_merge_with_live_and_widen_scope(self):
+        old = fmp('A', 'Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01')
+        live = [fmp('C', 'Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03'), dict(old)]  # repeat of a saved row
+        o = [ours('A, Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01'),
+             ours('C, Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03')]
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(r.senate_fmp, 'get') as net:
+            json.dump(live[:1], open(os.path.join(t, f'house-latest_{self.RUN}.json'), 'w'))
+            json.dump([], open(os.path.join(t, f'senate-latest_{self.RUN}.json'), 'w'))
+            p = os.path.join(t, 'trades.json'); json.dump({'trades': o}, open(p, 'w'))
+            saved = os.path.join(t, 'house_fmp_last.json')
+            json.dump({'as_of': '2026-12-01', 'source': 'FMP house-latest', 'trades': [old, dict(old)]}, open(saved, 'w'))
+            with mock.patch.dict(os.environ, {'FMP_API_KEY': ''}):
+                without = r.run(p, t, self.RUN)['runs'][0]
+                withs = r.run(p, t, self.RUN, saved)['runs'][0]
+                missing = r.run(p, t, self.RUN, os.path.join(t, 'nope.json'))['runs'][0]
+            net.assert_not_called()
+        self.assertEqual((without['matched'], without['period'][0]), (1, '2026-12-03'))
+        self.assertEqual((withs['matched'], withs['only_official'], withs['only_fmp']), (2, 0, 0))
+        self.assertEqual((withs['period'][0], withs['in_scope_fmp'], withs['filing_coverage_fmp']), ('2026-12-01', 2, 1.0))
+        self.assertEqual(missing['matched'], 1)
+        self.assertEqual(len(r.senate_fmp.merge_house_rows([old, dict(old)], live)), 2)
+
+    def test_save_house_latest_merges_dedupes_prunes_and_keeps_as_of_on_empty(self):
+        sf = r.senate_fmp
+        old = fmp('Old', 'Al', 'K', '2025-10-01', 'P', self.AMT, '2025-10-20')     # past 400 days
+        mid = fmp('A', 'Bo', 'X', '2026-11-20', 'P', self.AMT, '2026-12-01')
+        new = fmp('C', 'Di', 'Y', '2026-11-21', 'P', self.AMT, '2026-12-03')
+        with tempfile.TemporaryDirectory() as t:
+            path = os.path.join(t, 'house_fmp_last.json')
+            self.assertEqual(sf.load_house_saved(path), [])
+            sf.save_house_latest([old, mid], path, today='2025-11-01')
+            sf.save_house_latest([mid, new], path, today=self.RUN)
+            d = json.load(open(path))
+            self.assertEqual((d['as_of'], d['source']), (self.RUN, 'FMP house-latest'))
+            self.assertEqual([x['lastName'] for x in d['trades']], ['C', 'A'])
+            sf.save_house_latest([], path, today='2026-12-07')
+            self.assertEqual(json.load(open(path))['as_of'], self.RUN)
+            sf.save_house_latest([mid], path, keep_days=3, today=self.RUN)
+            self.assertEqual([x['lastName'] for x in json.load(open(path))['trades']], ['C'])
+            open(path, 'w').write('not json')
+            self.assertEqual(sf.load_house_saved(path), [])
+
+    def test_house_check_uses_given_rows_without_a_second_call(self):
+        sf = r.senate_fmp
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(sf, 'get') as net:
+            p = os.path.join(t, 'trades.json'); json.dump({'trades': []}, open(p, 'w'))
+            res = sf.house_check(p, 'k', rows=[fmp('A', 'Bo', 'X', '2999-01-01', 'P', self.AMT, '2999-01-02')])
+            net.assert_not_called()
+        self.assertEqual(res['checked'], 1)
+
+
 # ── KAN-55 qa: FMP cross-check from cached fixtures, scanned paper as fmp_fill ──
 class CachedCrossCheck(unittest.TestCase):
     RUN = '2026-11-07'

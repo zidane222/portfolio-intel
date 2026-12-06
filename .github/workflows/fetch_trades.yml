@@ -8,11 +8,14 @@ on:
 permissions:
   id-token: write
   contents: write
-  issues: write   # recon_v2 alerts (scripts/recon_sink.py); unused while the flag is off
 
 jobs:
   fetch:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+      issues: write   # recon_v2 alerts (scripts/recon_sink.py); unused while the flag is off
     env:
       HAS_GCP: 'true'
     timeout-minutes: 40
@@ -139,7 +142,8 @@ jobs:
           # recon_v2 is reserved for the next reconciliation check, which is not built yet.
           # Off (the default) or on, the current check runs; on only adds this notice.
           if [ "$RECON_V2" = true ]; then echo "::notice::recon_v2 is on but reconciliation v2 is not built yet; running the current house check"; fi
-          python3 scripts/senate_fmp.py --house-check trades.json > house_check.json
+          # Same single FMP call also accumulates House rows in house_fmp_last.json (free plan serves one page).
+          python3 scripts/senate_fmp.py --house-check trades.json --save-house house_fmp_last.json > house_check.json
           python3 - <<'PYEOF'
           import json
           d = json.load(open('trades.json'))
@@ -161,7 +165,8 @@ jobs:
           # KAN-55. House plus FMP only; no Senate site request. Fails soft: never blocks the commit.
           # Supabase and alerts here; BigQuery and corrections run in the history step after Google sign-in.
           [ -f scripts/recon.py ] || { echo "::notice::scripts/recon.py not present; reconciliation v2 skipped"; exit 0; }
-          timeout 420 python3 scripts/recon.py --trades trades.json --out recon_out.json || { echo "::warning::recon.py failed"; }
+          SAVED=""; [ -f house_fmp_last.json ] && SAVED="--fmp-saved house_fmp_last.json"
+          timeout 420 python3 scripts/recon.py --trades trades.json $SAVED --out recon_out.json || { echo "::warning::recon.py failed"; }
           [ -f recon_out.json ] || exit 0
           python3 scripts/recon_sink.py --in recon_out.json --stores supabase
 
@@ -336,7 +341,7 @@ jobs:
           git config user.email "actions@github.com"
           # Only the key feature's files. Smart money, yields and OGE files are committed by smart_money.yml
           git add trades.json
-          git add house_paper_last.json senate_last.json sectors.json 2>/dev/null || true
+          git add house_paper_last.json house_fmp_last.json senate_last.json sectors.json 2>/dev/null || true
           git diff --staged --quiet || git commit -m "Auto-update trades $(date -u '+%Y-%m-%d')"
           # main can move while the scrape runs (merged PRs, other auto-updates); rebase and retry
           for i in 1 2 3; do

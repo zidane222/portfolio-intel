@@ -25,6 +25,12 @@ class Rules(unittest.TestCase):
     def test_house_failed_alerts(self):
         self.assertTrue(s.should_alert({**HOUSE, 'match_rate': 1.0, 'status': 'failed'}))
 
+    def test_house_error_status_alerts_and_stores_failed(self):
+        r = {**HOUSE, 'match_rate': 1.0, 'status': 'error'}
+        self.assertTrue(s.should_alert(r))
+        self.assertEqual(s.run_row(r)['status'], 'failed')
+        self.assertTrue(s.alert_text(r)[0].startswith('House reconciliation run failed'))
+
     def test_senate_never_alerts_on_target(self):
         self.assertFalse(s.should_alert({**HOUSE, 'chamber': 'senate', 'match_rate': 0.1}))
 

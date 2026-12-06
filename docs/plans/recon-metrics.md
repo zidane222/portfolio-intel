@@ -87,3 +87,10 @@ Counts overlap where one row fits two causes (the Taylor no-ticker row is also o
 ## Hand-off
 
 Build items go to architect as a proposal: shared scope date, asset-name key, count-based pairing, band mapper, partial-sale log field. qa dry run reports the first match rate under this method.
+
+## Scope update 2026-12-06 (after dry run 47649446541)
+
+- The FMP free plan serves only its newest page. An official trade counts toward the match rate only when its filing posting day is a day on which the FMP set holds at least one House filing (inside the window). The FMP set is the saved copy house_fmp_last.json plus the live page.
+- FMP filing coverage (covered official filings / official filings in the window) is reported as its own figure, filing_coverage_fmp. It is not part of the 95% target.
+- The daily job saves each FMP House page, so coverage grows each day after merge. History before 2026-12-06 cannot be recovered on the free plan.
+- First dry run under the old scope: 8.5% (19 of 223). That number reflects missing FMP pages, not House data quality.

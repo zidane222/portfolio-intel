@@ -239,11 +239,21 @@ def reconcile_house(d, fmp, run_date):
     def in_scope(p):
         return bool(p) and lo <= p <= hi
 
+    # Filing days FMP covered: days in [lo, hi] on which the FMP set holds at least one House filing.
+    # The free plan page does not hold every filing in the window, so official filings are counted
+    # only on days FMP covered.
+    covered = {(r.get('disclosureDate') or '')[:10] for r in fmp if in_scope((r.get('disclosureDate') or '')[:10])}
+    filings_all, filings_cov = set(), set()
     left, right, issues = [], [], []
     for t in ours:
         m = norm_member(t.get('representative'))
-        if not in_scope(posted.get((m, (t.get('filed') or '')[:10]), '')):
+        p = posted.get((m, (t.get('filed') or '')[:10]), '')
+        if not in_scope(p):
             continue
+        filings_all.add((m, p))
+        if p not in covered:
+            continue
+        filings_cov.add((m, p))
         k, bad = trade_key(m, t.get('ticker'), t.get('description'), t.get('date'), t.get('type'), t.get('amount'),
                            t.get('filed'), ocr=bool(t.get('ocr')))
         left.append((k, bad, t))
@@ -305,6 +315,9 @@ def reconcile_house(d, fmp, run_date):
         'filing_completeness': round((filings - empty) / filings, 4) if filings else None,
         'target': TARGET, 'status': 'no_data' if rate is None else ('ok' if rate >= TARGET else 'below_target'),
         'error': None, 'period': [lo, hi], 'in_scope_official': len(left), 'in_scope_fmp': len(right),
+        'filing_coverage_fmp': round(len(filings_cov) / len(filings_all), 4) if filings_all else None,
+        'official_filings_in_period': len(filings_all), 'official_filings_covered': len(filings_cov),
+        'fmp_filing_days': len(covered),
     }, mism + log
 
 
@@ -313,7 +326,7 @@ def senate_result(rows):
             'only_fmp': len(rows), 'filing_completeness': None, 'target': None, 'status': 'reported', 'error': None}
 
 
-def run(house_path, cache_dir, run_date=None):
+def run(house_path, cache_dir, run_date=None, fmp_saved=None):
     run_date = run_date or datetime.date.today().isoformat()
     base = {'run_id': str(uuid.uuid4()), 'run_at': datetime.datetime.now(datetime.timezone.utc).isoformat()}
     results, mism = [], []
@@ -321,6 +334,7 @@ def run(house_path, cache_dir, run_date=None):
         with open(house_path) as fh:
             d = json.load(fh)
         fmp, _ = fmp_rows('house-latest', cache_dir, run_date)
+        fmp = senate_fmp.merge_house_rows(senate_fmp.load_house_saved(fmp_saved), fmp)
         res, mm = reconcile_house(d, fmp, run_date)
         results.append({**base, **res}); mism += mm
     except Exception as e:  # report the error, never its secrets: messages here never hold the key
@@ -340,16 +354,18 @@ def main(argv=None):
     ap.add_argument('--trades', '--house', dest='house', required=True, help='House trades.json')
     ap.add_argument('--fmp-cache', default='.fmp_cache')
     ap.add_argument('--out', default='recon_report.json')
+    ap.add_argument('--fmp-saved', help='house_fmp_last.json: saved FMP House rows, merged with the live page')
     ap.add_argument('--run-date', help='YYYY-MM-DD, default today (UTC)')
     a = ap.parse_args(argv)
     if a.run_date and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', a.run_date):
         ap.error('--run-date must be YYYY-MM-DD')
-    rep = run(a.house, a.fmp_cache, a.run_date)
+    rep = run(a.house, a.fmp_cache, a.run_date, a.fmp_saved)
     with open(a.out, 'w') as fh:
         json.dump(rep, fh)
     for r in rep['runs']:
         print(f"::notice::recon {r['chamber']} ({r['source_label']}): status {r['status']}, match_rate {r['match_rate']}, "
-              f"matched {r['matched']}, only_official {r['only_official']}, only_fmp {r['only_fmp']}")
+              f"matched {r['matched']}, only_official {r['only_official']}, only_fmp {r['only_fmp']}"
+              + (f", filing_coverage_fmp {r.get('filing_coverage_fmp')}" if r['chamber'] == 'house' else ''))
     return rep
 
 
