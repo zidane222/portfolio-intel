@@ -12,6 +12,10 @@ permissions:
 jobs:
   fetch:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+      issues: write   # recon_v2 alerts (scripts/recon_sink.py); unused while the flag is off
     env:
       HAS_GCP: 'true'
     timeout-minutes: 40
@@ -56,6 +60,8 @@ jobs:
       - name: Scrape House PTR filings
         timeout-minutes: 15
         if: steps.flags.outputs.house_scrape == 'true'
+        env:
+          RECON_V2: ${{ steps.flags.outputs.recon_v2 }}
         run: python3 scripts/house_ptr.py --year "$(date +%Y)" --out trades.json
 
       - name: Senate trades (official Senate site, tried first)
@@ -136,13 +142,33 @@ jobs:
           # recon_v2 is reserved for the next reconciliation check, which is not built yet.
           # Off (the default) or on, the current check runs; on only adds this notice.
           if [ "$RECON_V2" = true ]; then echo "::notice::recon_v2 is on but reconciliation v2 is not built yet; running the current house check"; fi
-          python3 scripts/senate_fmp.py --house-check trades.json > house_check.json
+          # Same single FMP call also accumulates House rows in house_fmp_last.json (free plan serves one page).
+          python3 scripts/senate_fmp.py --house-check trades.json --save-house house_fmp_last.json > house_check.json
           python3 - <<'PYEOF'
           import json
           d = json.load(open('trades.json'))
           d['fmp_house_check'] = json.loads(open('house_check.json').read().splitlines()[0])
           json.dump(d, open('trades.json', 'w'))
           PYEOF
+
+      - name: Reconciliation v2 (House official vs FMP; record, queue, alert)
+        timeout-minutes: 8
+        if: steps.flags.outputs.recon_v2 == 'true'
+        continue-on-error: true
+        env:
+          RECON_V2: ${{ steps.flags.outputs.recon_v2 }}
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SP }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SR }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # KAN-55. House plus FMP only; no Senate site request. Fails soft: never blocks the commit.
+          # Supabase and alerts here; BigQuery and corrections run in the history step after Google sign-in.
+          [ -f scripts/recon.py ] || { echo "::notice::scripts/recon.py not present; reconciliation v2 skipped"; exit 0; }
+          SAVED=""; [ -f house_fmp_last.json ] && SAVED="--fmp-saved house_fmp_last.json"
+          timeout 420 python3 scripts/recon.py --trades trades.json $SAVED --out recon_out.json || { echo "::warning::recon.py failed"; }
+          [ -f recon_out.json ] || exit 0
+          python3 scripts/recon_sink.py --in recon_out.json --stores supabase
 
       - name: Add sectors and committee overlaps
         timeout-minutes: 8
@@ -315,7 +341,7 @@ jobs:
           git config user.email "actions@github.com"
           # Only the key feature's files. Smart money, yields and OGE files are committed by smart_money.yml
           git add trades.json
-          git add house_paper_last.json senate_last.json sectors.json 2>/dev/null || true
+          git add house_paper_last.json house_fmp_last.json senate_last.json sectors.json 2>/dev/null || true
           git diff --staged --quiet || git commit -m "Auto-update trades $(date -u '+%Y-%m-%d')"
           # main can move while the scrape runs (merged PRs, other auto-updates); rebase and retry
           for i in 1 2 3; do
@@ -341,6 +367,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.SP }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SR }}
           BQ_PROJECT: ${{ secrets.BQP || 'portfolio-intel-512216' }}
+          RECON_V2: ${{ steps.flags.outputs.recon_v2 }}
         run: |
           pip install --quiet google-cloud-bigquery
           python3 scripts/history_load.py --trades trades.json --prices recent
+          # KAN-55 (recon_v2 only): BigQuery appends and corrections, now that Google sign-in has run
+          if [ "$RECON_V2" = true ]; then
+            [ -f recon_out.json ] && python3 scripts/recon_sink.py --in recon_out.json --stores bigquery --no-alert
+            [ -f recon_corrections.json ] && python3 scripts/history_load.py --recon-corrections recon_corrections.json || true
+          fi
