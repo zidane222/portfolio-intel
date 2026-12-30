@@ -100,6 +100,11 @@ def evaluate(d, now):
             add(ALERT, f"Senate trades are stale: last good data is {sen.get('age_days')} days old (scrape failing)")
         # Official vs FMP reconciliation is judged by the meta supervisor (check D), not here
 
+    # Every House trade read must be saved (Bug 268: a cap once dropped the oldest)
+    house = d.get("house") or {}
+    if house and house["saved"] < house["read"]:
+        add(ALERT, f"House trades dropped: saved {house['saved']} of {house['read']} read into trades.json")
+
     # Insider buys backlog (KAN-118): judged by the age of the oldest Form 4 filing still unread
     ins = d.get("insiders") or {}
     age = ins.get("oldest_age_days")
@@ -539,6 +544,18 @@ def collect_senate(now, path="trades.json"):
     return {"count": count, "stale": bool(d.get("senate_stale")), "age_days": age, "house_check": d.get("fmp_house_check") or {}}
 
 
+def collect_house(path="trades.json"):
+    """Official House rows saved in trades.json against house_count (trades read). Counts only."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        read = d.get("house_count")
+        saved = sum(1 for x in d["trades"] if x.get("source") == "house" and x.get("via") != "fmp")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return {"saved": saved, "read": read} if isinstance(read, int) else {}
+
+
 def collect_insiders(now, path="insiders.json"):
     """Insider buys backlog from the committed insiders.json (KAN-118): counts and a date only."""
     try:
@@ -592,6 +609,7 @@ def main(argv):
     gtoken, repo = env.get("GITHUB_TOKEN", ""), env.get("GITHUB_REPOSITORY", "")
     data["github"] = collect_github(gtoken, repo, now) if gtoken and repo else {}
     data["senate"] = collect_senate(now)
+    data["house"] = collect_house()
     data["insiders"] = collect_insiders(now)
     data["flags"] = collect_flags()
     if problems:
