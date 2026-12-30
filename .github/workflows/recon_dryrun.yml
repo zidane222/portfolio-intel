@@ -1,0 +1,103 @@
+name: Recon dry run (KAN-55)
+
+# House reconciliation dry run for PR 1. House Clerk plus FMP only: no Senate site step,
+# no Supabase or BigQuery secrets, no commits, no flag changes. RECON_V2 is a local env var
+# on the scrape step only; the flag service is never called.
+
+on:
+  push:
+    branches:
+      - recon/pr1-reconciliation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recon-dryrun-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dryrun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repo
+        timeout-minutes: 3
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies (same as fetch_trades)
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr poppler-utils
+          pip install requests beautifulsoup4 lxml pdfplumber pyyaml
+          mkdir -p recon_out
+
+      - name: Offline tests
+        timeout-minutes: 5
+        run: |
+          python3 -m unittest scripts/test_recon.py scripts/test_recon_sink.py scripts/test_house_ptr.py \
+            scripts/test_senate_fmp.py scripts/test_flags.py scripts/test_soc_monitor.py
+
+      - name: Scrape House PTR filings (current year, recon_v2 local only)
+        timeout-minutes: 25
+        env:
+          RECON_V2: 'true'
+        run: python3 scripts/house_ptr.py --year "$(date +%Y)" --out recon_out/trades.json
+
+      - name: Reconcile House against FMP (dry run)
+        timeout-minutes: 10
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+        run: |
+          python3 scripts/recon_dryrun.py --trades recon_out/trades.json \
+            --fmp-cache recon_out/fmp_cache --out recon_out/recon_report.json
+
+      - name: Job summary
+        if: always()
+        timeout-minutes: 2
+        run: |
+          python3 - >> "$GITHUB_STEP_SUMMARY" <<'PYEOF'
+          import json
+          try:
+              rep = json.load(open('recon_out/recon_report.json'))
+          except Exception as e:
+              print(f'## Recon dry run\n\nNo report ({type(e).__name__}).')
+              raise SystemExit(0)
+          runs = {r['chamber']: r for r in rep.get('runs', [])}
+          h, s = runs.get('house', {}), runs.get('senate', {})
+          print('## Recon dry run (KAN-55)\n')
+          rate = h.get('match_rate')
+          if rate is None:
+              print(f"House match rate: none (status {h.get('status')}, {h.get('error') or 'no error'})")
+          else:
+              union = h['matched'] + h['only_official'] + h['only_fmp']
+              tgt = h.get('target') or 0.99
+              verdict = 'met' if rate >= tgt else 'below'
+              p = h.get('period') or ['?', '?']
+              print(f"House match rate: **{rate:.1%}** vs target {tgt:.0%}: {verdict}. "
+                    f"{h['matched']} matched of {union} (only official {h['only_official']}, only FMP {h['only_fmp']}), "
+                    f"filings posted {p[0]} to {p[1]}.")
+          fc = h.get('filing_completeness')
+          print(f"\nHouse filing completeness: {fc if fc is None else f'{fc:.1%}'}")
+          print(f"\nSenate fmp_fill rows (FMP only, not in the House target): {s.get('only_fmp')} (status {s.get('status')})")
+          causes = {}
+          for m in rep.get('mismatches', []):
+              causes[m.get('cause')] = causes.get(m.get('cause'), 0) + 1
+          if causes:
+              print('\n| cause | rows |\n|---|---|')
+              for c, n in sorted(causes.items(), key=lambda x: -x[1]):
+                  print(f'| {c} | {n} |')
+          PYEOF
+
+      - name: Upload recon_out
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recon_out
+          path: |
+            recon_out/
+            !recon_out/fmp_cache/**
+          retention-days: 14

@@ -14,13 +14,23 @@ Env:
   BQ_PROJECT [, BQ_DATASET=portfolio_intel] and Google credentials (GOOGLE_APPLICATION_CREDENTIALS)
 
 Usage:
-  python3 scripts/history_load.py --trades trades.json [more.json ...] --prices recent|5y|none
+  python3 scripts/history_load.py --trades trades.json [more.json ...] --prices recent|5y|none [--keep-years N]
+  RECON_V2=true python3 scripts/history_load.py --recon-corrections corrections.json
+      (KAN-55) upserts corrected trades into Supabase hist_trades and BigQuery trades. No-op unless RECON_V2=true.
 """
 import argparse, datetime, hashlib, json, os, re, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import requests
 
-KEEP_YEARS = 5
+def _keep_years(v, default=5):
+    try:
+        n = int(str(v).strip())
+        return n if n > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+KEEP_YEARS = _keep_years(os.environ.get('KEEP_YEARS'))  # env or --keep-years; 5 when unset
 SUPABASE_LIMIT = 450 * 1024 * 1024
 BIGQUERY_LIMIT = 9 * 1024 * 1024 * 1024
 # Always loaded, whatever Congress traded: market, rates, bonds, sector ETFs, dividend ETFs.
@@ -165,7 +175,7 @@ def to_supabase(trades, prices):
     for c in REPLACE:
         sb.clear_chamber(c)
         notice(f'Supabase history: cleared old {c} rows before reloading')
-    sb.prune(cutoff)  # drop rows older than 5 years first (they stay in BigQuery)
+    sb.prune(cutoff)  # drop rows older than KEEP_YEARS (default 5) first (they stay in BigQuery)
     used = sb.size()
     if used >= SUPABASE_LIMIT:
         warn(f'Supabase history is at {used / 1e6:.0f} MB (limit 450 MB). Writes skipped; switch reads to BigQuery.')
@@ -401,12 +411,68 @@ def to_bigquery_flags(*_):
            f'Supabase purged {(purged or {}).get("audit", 0)} rows over 1 year')
 
 
+def load_corrections(path):
+    """Corrected trades from recon (same shape as trades.json entries). Returns normalized rows."""
+    with open(path) as f:
+        d = json.load(f)
+    items = d.get('corrections', d.get('trades', [])) if isinstance(d, dict) else d
+    rows = {}
+    for t in items or []:
+        r = trade_row(t) if isinstance(t, dict) else None
+        if r:
+            rows[r['id']] = r
+    return list(rows.values())
+
+
+def recon_corrections(path):
+    """Flag-gated (recon_v2). Upserts corrected trades; never prunes, clears or loads prices."""
+    if os.environ.get('RECON_V2', '').strip().lower() != 'true':
+        notice('recon_v2 is off; corrections skipped')
+        return 0
+    try:
+        rows = load_corrections(path)
+    except Exception as e:
+        warn(f'Recon corrections: could not read input ({type(e).__name__})')
+        return 0
+    if not rows:
+        notice('Recon corrections: none')
+        return 0
+    ok = True
+    url, key = os.environ.get('SUPABASE_URL', '').strip(), os.environ.get('SUPABASE_SERVICE_KEY', '').strip()
+    try:
+        if url and key:
+            cutoff = (datetime.date.today() - datetime.timedelta(days=365 * KEEP_YEARS)).isoformat()
+            Supabase(url, key).upsert('hist_trades', [r for r in rows if r['traded'] >= cutoff], 'id')
+    except Exception as e:
+        ok = False
+        warn(f'Recon corrections: Supabase failed ({type(e).__name__})')
+    try:
+        client, ds_id = bq_dataset()
+        if client:
+            bq_ensure(client, ds_id, 'trades', TRADE_SCHEMA, 'traded')
+            bq_merge(client, ds_id, 'trades', rows, TRADE_SCHEMA, ['id'])
+    except Exception as e:
+        ok = False
+        warn(f'Recon corrections: BigQuery failed ({type(e).__name__})')
+    notice(f'Recon corrections: {len(rows)} trades upserted' if ok else 'Recon corrections: partly failed')
+    return 0 if ok else 1
+
+
 def main():
+    global KEEP_YEARS
     ap = argparse.ArgumentParser()
-    ap.add_argument('--trades', nargs='+', required=True)
+    ap.add_argument('--trades', nargs='+')
+    ap.add_argument('--keep-years', type=int, default=None, help='Supabase rolling window in years (default env KEEP_YEARS or 5)')
+    ap.add_argument('--recon-corrections', metavar='FILE', help='KAN-55: upsert corrected trades (needs RECON_V2=true)')
     ap.add_argument('--prices', choices=['recent', '5y', 'max', 'none'], default='recent')
     ap.add_argument('--replace-chamber', action='append', default=[], help='delete this chamber from the history first (fixes)')
     a = ap.parse_args()
+    if a.keep_years is not None:
+        KEEP_YEARS = _keep_years(a.keep_years)
+    if a.recon_corrections:
+        sys.exit(recon_corrections(a.recon_corrections))
+    if not a.trades:
+        ap.error('--trades is required')
     REPLACE.extend(a.replace_chamber)
     trades = load_trades(a.trades)
     tickers = {t['ticker'] for t in trades if t['ticker'] and re.fullmatch(r'[A-Z][A-Z.]{0,6}', t['ticker'])} | set(BENCHMARKS)

@@ -138,7 +138,51 @@ def _plus_days(day, n):
         return day
 
 
-def house_check(trades_path, k, days=21):
+def house_row_key(r):
+    """Dedupe key for a raw FMP House row."""
+    return tuple(str(r.get(f) or '').strip().lower() for f in
+                 ('lastName', 'firstName', 'transactionDate', 'type', 'symbol', 'assetDescription', 'amount', 'disclosureDate'))
+
+
+def merge_house_rows(saved, live):
+    """Saved raw FMP House rows plus the live page, deduped. The live copy wins on a repeat."""
+    merged = {house_row_key(r): r for r in saved if isinstance(r, dict)}
+    for r in live:
+        if isinstance(r, dict):
+            merged[house_row_key(r)] = {**merged.get(house_row_key(r), {}), **r}
+    return list(merged.values())
+
+
+def load_house_saved(saved_path):
+    """Rows from house_fmp_last.json ({'as_of', 'source', 'trades'}), or [] if missing or unreadable."""
+    if not saved_path or not os.path.exists(saved_path):
+        return []
+    try:
+        d = json.load(open(saved_path))
+    except (OSError, ValueError):
+        return []
+    rows = d.get('trades', []) if isinstance(d, dict) else d
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def save_house_latest(live, saved_path, keep_days=400, today=None):
+    """Accumulate FMP House rows day to day, as senate_last.json does for Senate. The free plan serves
+    only the newest page, so without this copy older filings drop out. Rows posted more than keep_days
+    ago are pruned. On an empty live page the saved copy and its as_of are left unchanged."""
+    today = today or datetime.date.today().isoformat()
+    saved = load_house_saved(saved_path)
+    if not live:
+        return saved
+    cutoff = _plus_days(today, -keep_days)
+    rows = [r for r in merge_house_rows(saved, live) if (r.get('disclosureDate') or '')[:10] >= cutoff]
+    rows.sort(key=lambda r: ((r.get('disclosureDate') or '')[:10], (r.get('transactionDate') or '')[:10]), reverse=True)
+    tmp = saved_path + '.tmp'
+    json.dump({'as_of': today, 'source': 'FMP house-latest', 'trades': rows}, open(tmp, 'w'), separators=(',', ':'))
+    os.replace(tmp, saved_path)
+    return rows
+
+
+def house_check(trades_path, k, days=21, rows=None):
     """Share of FMP's recent House trades that also appear in our official House scrape.
 
     A trade matches on member last name, trade date, type and normalized ticker. When the tickers
@@ -146,7 +190,8 @@ def house_check(trades_path, k, days=21):
     matched_other_symbol). Every miss is kept and given a cause so the gap can be worked down.
     """
     since = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
-    fmp = fetch_latest('house-latest', since, k)
+    fmp = ([r for r in rows if (r.get('disclosureDate') or '') >= since] if rows is not None
+           else fetch_latest('house-latest', since, k))
     d = json.load(open(trades_path))
     ours = [t for t in d.get('trades', []) if t.get('source', 'house') == 'house' and t.get('via') != 'fmp']
     filled = {(str(t.get('representative')).split(',')[0].strip().lower(), norm_ticker(t.get('ticker')), t.get('date'), (t.get('type') or '')[:4])
@@ -264,6 +309,8 @@ if __name__ == '__main__':
     ap.add_argument('--house-check', metavar='TRADES_JSON')
     ap.add_argument('--house-paper-fill', metavar='TRADES_JSON', help='add FMP trades for scanned paper House filings')
     ap.add_argument('--saved', help='JSON list of earlier paper-filing fills (read and rewritten)')
+    ap.add_argument('--save-house', metavar='JSON', help='with --house-check: merge the FMP House page into this saved copy')
+    ap.add_argument('--keep-days', type=int, default=400, help='with --save-house: prune rows posted longer ago')
     ap.add_argument('--known', help='JSON file with earlier Senate trades, for consistent senator names')
     a = ap.parse_args()
     k = key()
@@ -278,7 +325,11 @@ if __name__ == '__main__':
             json.dump(kept, open(a.saved, 'w'))
         print(f"::notice::House paper filings: {len(kept)} trades from FMP for members with scanned filings")
     elif a.house_check:
-        res = house_check(a.house_check, k)
+        live = get('house-latest', {'page': 0}, k)  # one call, shared by the check and the saved copy
+        if a.save_house:
+            kept = save_house_latest(live, a.save_house, a.keep_days)
+            print(f'::notice::FMP House saved copy: {len(kept)} rows', file=sys.stderr)
+        res = house_check(a.house_check, k, rows=live)
         print(json.dumps(res))
         print(f"::notice::FMP House cross-check: {res['matched']} of {res['checked']} recent FMP House trades match the official House scrape")
         if res.get('miss_causes'):

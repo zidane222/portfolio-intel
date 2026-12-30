@@ -137,5 +137,48 @@ class OcrRows(unittest.TestCase):
         self.assertEqual([(r[1], r[2]) for r in rows], [('P', '09/12/2026')])
 
 
+PDFS_V2 = {
+    b'1': [_Page('Digitally Signed: Pete Sessions , 10/20/2026',
+                 [[['', 'SP', 'Starbucks Corporation - Common', '', '', '', ''],
+                   ['', '', 'Stock (SBUX) [ST]', 'S', '10/01/2026', '10/02/2026', '$1,001 - $15,000'],
+                   ['', 'JT', 'NVIDIA (NVDA) [ST]', 'P', '10/01/2026', '10/02/2026', '$1,001 - $15,000'],
+                   ['', 'JT', 'NVIDIA (NVDA) [ST]', 'P', '10/01/2026', '10/02/2026', '$1,001 - $15,000'],
+                   ['', 'DC', 'TJX Companies', 'P', '10/03/2026', '10/04/2026', '$15,001 -']]]),
+           _Page('', [[['', '', '(TJX) [ST]', '', '', '', '$50,000']]])],
+    b'2': [_Page('', [])],
+}
+
+
+class ReconV2(unittest.TestCase):
+    def run_scrape(self, v2):
+        with mock.patch.object(h.requests, 'Session', return_value=_Session()), \
+             mock.patch.object(h.pdfplumber, 'open', side_effect=lambda b: _Pdf(PDFS_V2[b.getvalue()])), \
+             mock.patch.object(h.time, 'sleep'):
+            return h.scrape(2026, log=lambda *_: None, recon_v2=v2)[0]
+
+    def test_v2_joins_split_rows_keeps_lots_and_owner(self):
+        rows = sorted((t['ticker'], t['owner']) for t in self.run_scrape(True))
+        self.assertEqual(rows, [('NVDA', 'JT'), ('NVDA', 'JT'), ('SBUX', 'SP'), ('TJX', 'DC')])
+
+    def test_v2_off_is_old_behavior(self):
+        rows = self.run_scrape(False)
+        self.assertTrue(all('owner' not in t and 'doc_id' not in t for t in rows))
+        self.assertEqual(sum(1 for t in rows if t['ticker'] == 'NVDA'), 1)
+
+
+    def test_flag_unset_false_and_default_identical(self):
+        import json
+        base = self.run_scrape(False)
+        for v in (None, 'false', '', 'FALSE'):
+            env = {k: x for k, x in os.environ.items() if k != 'RECON_V2'}
+            if v is not None:
+                env['RECON_V2'] = v
+            with mock.patch.dict(os.environ, env, clear=True):
+                got = self.run_scrape(None)
+            self.assertEqual(json.dumps(got, sort_keys=True), json.dumps(base, sort_keys=True), v)
+        with mock.patch.dict(os.environ, {'RECON_V2': 'true'}):
+            self.assertNotEqual(json.dumps(self.run_scrape(None), sort_keys=True), json.dumps(base, sort_keys=True))
+
+
 if __name__ == '__main__':
     unittest.main()

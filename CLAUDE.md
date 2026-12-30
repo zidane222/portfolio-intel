@@ -13,6 +13,7 @@ writes code. No agent merges to `main`: every change goes through a pull request
 6. **architect** gives the final review and opens the PR. The owner merges by saying "yes".
 7. **ux-discovery** runs on request or monthly, producing research, never code.
 8. **competitive-intel** runs on request or monthly: tracks similar apps, writes `docs/research/competitive/YYYY-MM.md`, and files one issue per recommendation with its owner team. Research only, never code.
+9. **data-scientist** defines and measures the data metrics (completeness, match rate, late filings), runs baselines and backfill analysis on BigQuery, and designs the learning agent. It hands build work to architect, never straight to code.
 
 ## House rules
 - Secrets never go in code, commits or logs. Workers use the Cloudflare Secrets Store, GitHub Actions use repository secrets or Workload Identity Federation.
