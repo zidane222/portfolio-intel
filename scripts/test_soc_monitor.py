@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -181,10 +182,6 @@ class Flags(unittest.TestCase):
         d["flags"]["flags"]["news"] = False
         self.assertEqual(m.suggest_flips(d, f), [])
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Senate(unittest.TestCase):
     def test_missing_senate_alerts(self):
         self.assertEqual(variant(lambda d: d.update(senate={"count": 0, "stale": False, "age_days": 0}))[0], m.ALERT)
@@ -205,3 +202,55 @@ class Senate(unittest.TestCase):
         # Reconciliation moved to meta_supervisor check D, so a low match no longer warns here
         self.assertEqual(variant(lambda d: d.update(senate={"count": 1600, "stale": False, "age_days": 0,
                          "house_check": {"ours_checked": 40, "ours_found_in_fmp": 30, "checked": 40, "matched": 20, "rate": 0.5}}))[0], m.OK)
+
+
+def _house(source="house", via=None):
+    return dict({"source": source}, **({"via": via} if via else {}))
+
+
+class HouseShortfall(unittest.TestCase):
+    """Bug 268: ALERT when fewer official House rows are saved than were read."""
+
+    def _collect(self, content):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "trades.json")
+            with open(p, "w") as fh:
+                fh.write(content if isinstance(content, str) else json.dumps(content))
+            return m.collect_house(p)
+
+    def _sev(self, house):
+        return variant(lambda d: d.update(house=house))
+
+    def test_short_alerts_with_counts(self):
+        got = self._collect({"house_count": 6729, "trades": [_house()] * 5000})
+        self.assertEqual(got, {"saved": 5000, "read": 6729})
+        sev, f = self._sev(got)
+        self.assertEqual((sev, f), (m.ALERT, [(m.ALERT, "House trades dropped: saved 5000 of 6729 read into trades.json")]))
+
+    def test_one_short_alerts(self):
+        self.assertEqual(self._sev({"saved": 6728, "read": 6729})[0], m.ALERT)
+
+    def test_equal_ok(self):
+        got = self._collect({"house_count": 6729, "trades": [_house()] * 6729})
+        self.assertEqual(self._sev(got), (m.OK, []))
+
+    def test_fmp_filled_and_senate_rows_do_not_hide_a_shortfall(self):
+        rows = [_house()] * 2 + [_house(via="fmp")] * 5 + [_house("senate")] * 5
+        got = self._collect({"house_count": 3, "trades": rows})
+        self.assertEqual(got, {"saved": 2, "read": 3})
+        self.assertEqual(self._sev(got)[0], m.ALERT)
+
+    def test_missing_or_bad_file_is_skipped(self):
+        self.assertEqual(m.collect_house("/nonexistent.json"), {})
+        for content in ("not json", "[]", {"house_count": 3}, {"house_count": 3, "trades": None},
+                        {"house_count": 3, "trades": ["x"]}):
+            self.assertEqual(self._collect(content), {}, content)
+        self.assertEqual(self._sev({}), (m.OK, []))
+
+    def test_missing_house_count_is_skipped(self):
+        self.assertEqual(self._collect({"trades": [_house()]}), {})
+        self.assertEqual(self._collect({"house_count": "5", "trades": [_house()]}), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

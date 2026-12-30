@@ -1,7 +1,7 @@
 """House periodic transaction reports (PTRs): download and parse one filing year.
 
 Shared by the daily job (current year -> trades.json) and the history backfill.
-Usage: python3 scripts/house_ptr.py --year 2026 --out trades.json [--limit 5000]
+Usage: python3 scripts/house_ptr.py --year 2026 --out trades.json [--plain]
 """
 import requests, json, datetime, re, io, time
 from bs4 import BeautifulSoup
@@ -276,6 +276,11 @@ def scrape(year, log=print):
                                     # The ticker can land after the amount when the cell wraps
                                     t = make_trade(name, asset + ' ' + rest, tx, d, rest, filed_date, desc_text=asset)
                             if t:
+                                # Used only by the dedup counts, removed before returning
+                                if len(cells) >= 7 and any(c.strip() for c in cells[1:]):
+                                    acct = re.search(r'\bS\s*O\s*:\s*(.+)', cells[2])
+                                    t['_owner'] = cells[1].strip()
+                                    t['_account'] = ' '.join(acct.group(1).split()) if acct else None
                                 trades.append(t)
         except Exception as e:
             log(f"Error {safe(name)}: {type(e).__name__}")
@@ -307,13 +312,18 @@ def scrape(year, log=print):
     stock_desc = {(t['representative'], t['date'], t['type'], norm(t['description'])) for t in best.values() if t['ticker']}
     unique = [t for t in best.values()
               if t['ticker'] or (t['representative'], t['date'], t['type'], norm(t['description'])) not in stock_desc]
+    dedup = dedup_counts(all_trades, best, unique, norm)
+    for t in all_trades:
+        t.pop('_owner', None)
+        t.pop('_account', None)
+    log('Dedup: ' + ', '.join(f'{k}={v}' for k, v in dedup.items()))
 
     suspect = [t for t in unique if t.get('date_suspect')]
     if suspect:
         log(f"::warning::{len(suspect)} trades have a trade date after the filing date")
 
     report = {'filings': len(filings), 'empty_count': len(empty), 'empty': empty[:200], 'date_suspect': len(suspect),
-              'date_corrected': sum(1 for t in unique if t.get('date_as_filed'))}
+              'date_corrected': sum(1 for t in unique if t.get('date_as_filed')), 'dedup': dedup}
     log(f"Filings with no trades: {len(empty)} of {len(filings) + len(skipped_rows)}")
 
     # Sort newest first
@@ -323,6 +333,49 @@ def scrape(year, log=print):
         log(f"  {t['representative']} | {t['ticker'] or 'PRIVATE ' + t['description']} | {t['type']} | {t['date']} | filed {t['filed']}")
 
     return unique, report
+
+
+def dedup_counts(all_trades, best, unique, norm):
+    """How the rows dedup removed differ from the row kept. Unknown values never count as differing,
+    and one row can count under more than one differ_* field."""
+    kept_ids = {id(t) for t in unique}
+    by_desc = {}
+    for t in unique:
+        if t['ticker']:
+            by_desc.setdefault((t['representative'], t['date'], t['type'], norm(t['description'])), t)
+    out = {'rows_parsed': len(all_trades), 'merged': 0, 'identical': 0,
+           'differ_owner': 0, 'differ_account': 0, 'differ_amount': 0}
+    for t in all_trades:
+        if id(t) in kept_ids:
+            continue
+        kept = best[(t['representative'], t['date'], t['type'], t['ticker'] or norm(t['description']))]
+        if id(kept) not in kept_ids:  # dropped by the stock_desc step
+            kept = by_desc[(t['representative'], t['date'], t['type'], norm(t['description']))]
+        out['merged'] += 1
+        differs = False
+        for field, key in (('differ_owner', '_owner'), ('differ_account', '_account'), ('differ_amount', 'amount')):
+            a, b = t.get(key), kept.get(key)
+            if key != '_owner':  # an empty owner cell means the member; an empty amount or account is unknown
+                a, b = a or None, b or None
+            if a is not None and b is not None and a != b:
+                out[field] += 1
+                differs = True
+        if not differs:
+            out['identical'] += 1
+    return out
+
+
+def write_output(unique, report, path, plain=False):
+    """Write every trade: a plain list for the history loader, else the trades.json shape."""
+    output = unique if plain else {
+        'trades': unique,
+        'house_count': len(unique),
+        'senate_count': 0,
+        'house_parse_report': report,
+        'updated': datetime.datetime.now(datetime.timezone.utc).isoformat()
+    }
+    with open(path, 'w') as f:
+        json.dump(output, f)
 
 
 def safe(text):
@@ -353,21 +406,8 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--year', type=int, default=datetime.datetime.now().year)
     ap.add_argument('--out', default='trades.json')
-    ap.add_argument('--limit', type=int, default=5000)
     ap.add_argument('--plain', action='store_true', help='write a plain list (for the history loader)')
     a = ap.parse_args()
     unique, report = scrape(a.year)
-    if a.plain:
-        with open(a.out, 'w') as f:
-            json.dump(unique, f)
-    else:
-        output = {
-            'trades': unique[:a.limit],  # full year; the limit is only a safety cap
-            'house_count': len(unique),
-            'senate_count': 0,
-            'house_parse_report': report,
-            'updated': datetime.datetime.now(datetime.timezone.utc).isoformat()
-        }
-        with open(a.out, 'w') as f:
-            json.dump(output, f)
+    write_output(unique, report, a.out, a.plain)
     print(f"Saved {len(unique)} trades for {a.year}")

@@ -74,7 +74,7 @@ SOC monitor (soc-monitor.yml, 13:15 UTC daily + manual): scripts/soc_monitor.py,
   news_verdicts and news_budget (SP/SR, read-only), GitHub runs and alert counts (GITHUB_TOKEN).
   Severity OK/WARN/ALERT in code; WARN or ALERT opens or updates one issue labeled soc-monitor, OK closes it.
   ALERT: cron failure streak >= 5, > 20 5xx, 0 verdicts after 06:00 UTC, failed fetch_trades, smart_money or private-markets run
-  (each data job has its own status line).
+  (each data job has its own status line). ALERT also when official House rows saved in trades.json are fewer than house_count (trades read).
   WARN: budget >= 80%, request/exception/429 spikes (> 3x 7-day baseline), job errors, failed workflows, open alerts.
   Exit 1 only if Cloudflare or Supabase is unreachable. Output carries no secrets, IPs, emails, tickers or bodies.
 Meta supervisor (meta-supervisor.yml, 14:10 UTC daily + manual): scripts/meta_supervisor.py, stdlib + requests, no AI.
